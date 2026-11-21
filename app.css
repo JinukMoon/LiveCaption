@@ -214,3 +214,4 @@ dialog input[type=range] { width: 100%; accent-color: var(--accent); }
 .note:empty { display: none; }
 .row { display: flex; gap: 10px; margin-top: 20px; }
 .row .main { height: 48px; flex: 1; }
+.status.quiet i { background: var(--faint); animation: pulse 2.4s ease-in-out infinite; }

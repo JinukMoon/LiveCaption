@@ -36,6 +36,13 @@
   const MAX_BUFFERED = 512 * 1024; // unsent bytes that mean the socket is dead or hopelessly slow
   // Scribe ended a session after ~19 min in testing (clean close, no error). Switch earlier, at a pause.
   const ROLLOVER_MS = 15 * 60e3;
+  // Speech gate: Scribe bills every second of audio sent, so silence stays on the phone.
+  const GATE_RATIO = 2.5; // a chunk this many times louder than the room's quietest is speech (~8 dB)
+  const GATE_MIN_RMS = 0.0018; // ~-55 dBFS: never treat anything quieter as speech
+  const GATE_FLOOR_CHUNKS = 100; // noise floor = quietest chunk of the last 10 s
+  const GATE_PREROLL = 3; // chunks sent from before the onset so the first syllable is not clipped
+  const GATE_HANG = 15; // quiet chunks still sent after speech: Scribe needs 0.8 s of silence to commit
+  const IDLE_CLOSE_MS = 20e3; // quiet this long closes the socket; the next speech opens a new one
   const KEEP_SEGMENTS = 1500; // ~3 h of lecture
   const PROVISIONAL_MIN_WORDS = 8; // shorter sentences are finished before this matters
   const PROVISIONAL_STEP_WORDS = 5;
@@ -106,6 +113,9 @@
   let startedAt = 0;
   let tickTimer = null;
   let resumeOnTap = false;
+  let gate = newGate();
+  let sentChunks = 0; // 100 ms chunks sent (or queued) to Scribe this run = billed time
+  let idle = false; // socket closed on purpose during a long silence
 
   let segments = []; // { en, ko, ph, t } or { divider, t }
   const nodes = new WeakMap();
@@ -118,6 +128,10 @@
   // en: unfinished text shown live; done: words of the current server segment already handed over.
   function newLive(done = 0) {
     return { en: '', ko: '', done, words: 0, at: 0, busy: false };
+  }
+
+  function newGate() {
+    return { hist: [], open: false, quiet: GATE_HANG, quietAt: Date.now(), pre: [] };
   }
 
   // ─── small UI helpers ───
@@ -164,7 +178,11 @@
     const h = Math.floor(s / 3600);
     const mm = String(Math.floor(s / 60) % 60).padStart(2, '0');
     const ss = String(s % 60).padStart(2, '0');
-    $('timer').textContent = (h ? h + ':' : '') + mm + ':' + ss;
+    const b = Math.round(sentChunks / 10);
+    const billed = Math.floor(b / 60) + ':' + String(b % 60).padStart(2, '0');
+    $('timer').textContent = (h ? h + ':' : '') + mm + ':' + ss + ' · 전송 ' + billed;
+    $('timer').title = 'ElevenLabs에 보낸(과금되는) 음성 시간';
+    idleCheck();
     watchdog();
   }
 
@@ -592,9 +610,42 @@
       flushLive();
       if (running) {
         prevText = lastEnglishTail();
-        retry();
+        if (gate.open) retry();
+        else goIdle(); // nothing to send; the next speech reconnects
       }
     };
+  }
+
+  // Long silence: close the socket so an open-but-unused session costs nothing, and say so.
+  function idleCheck() {
+    if (!running || gate.open || idle || Date.now() - gate.quietAt < IDLE_CLOSE_MS) return;
+    const sock = ws;
+    ws = null;
+    if (sock) {
+      try {
+        sock.close();
+      } catch (e) {
+        /* already closed */
+      }
+    }
+    flushLive();
+    prevText = lastEnglishTail();
+    goIdle();
+  }
+
+  function goIdle() {
+    idle = true;
+    connGen++; // drop a connect still in flight
+    clearTimeout(reconnectTimer);
+    queue = [];
+    setStatus('quiet', '조용함');
+  }
+
+  function wake() {
+    if (!idle) return;
+    idle = false;
+    reconnectDelay = 500;
+    connect(); // queued speech goes out once it opens
   }
 
   function retry() {
@@ -680,14 +731,49 @@
     return btoa(s);
   }
 
+  function rms(buf) {
+    const a = new Int16Array(buf);
+    let s = 0;
+    for (let i = 0; i < a.length; i++) s += a[i] * a[i];
+    return Math.sqrt(s / a.length) / 32768;
+  }
+
   function onAudio(buf) {
     lastChunkAt = Date.now();
+    const g = gate;
+    const r = rms(buf);
+    g.hist.push(r);
+    if (g.hist.length > GATE_FLOOR_CHUNKS) g.hist.shift();
+    const speech = r > Math.max(GATE_MIN_RMS, Math.min(...g.hist) * GATE_RATIO);
+    if (speech) {
+      if (!g.open) {
+        g.open = true;
+        const pre = g.pre;
+        g.pre = [];
+        wake();
+        for (const p of pre) sendAudio(p);
+      }
+      g.quiet = 0;
+    } else if (g.open && ++g.quiet >= GATE_HANG) {
+      g.open = false;
+      g.quietAt = Date.now();
+    }
+    if (!g.open) {
+      g.pre.push(buf);
+      if (g.pre.length > GATE_PREROLL) g.pre.shift();
+      return;
+    }
+    sendAudio(buf);
+  }
+
+  function sendAudio(buf) {
+    sentChunks++;
     const b64 = toBase64(buf);
     if (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount > MAX_BUFFERED) recycle();
     if (ws && ws.readyState === WebSocket.OPEN) {
       sendChunk(b64);
     } else {
-      queue.push(b64); // speech during (re)connect is sent once the socket opens
+      queue.push(b64); // speech during (re)connect or wake-up is sent once the socket opens
       if (queue.length > QUEUE_MAX) queue.shift();
     }
   }
@@ -815,6 +901,9 @@
     prevText = '';
     failures = 0;
     reconnectDelay = 500;
+    gate = newGate();
+    sentChunks = 0;
+    idle = false;
     live = newLive();
     notice('');
     const last = segments[segments.length - 1];
@@ -1007,5 +1096,6 @@
   window.__lc = {
     dropSocket: () => ws && ws.close(),
     setRollover: (ms) => (rolloverMs = ms),
+    stats: () => ({ sentChunks, idle, gateOpen: gate.open }),
   };
 })();
