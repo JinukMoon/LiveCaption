@@ -29,6 +29,19 @@
     'hydrogen evolution reaction', 'oxygen evolution reaction',
   ].join(', ');
 
+  // Always added after the terms saved in settings, so new ones arrive with an app update (2026-11-21).
+  // Scribe uses the first 50 terms of 20 characters or less; the rest still help translation.
+  const BUILTIN_TERMS = [
+    'Jeong Woo Han', 'UMA', 'NequIP', 'Allegro', 'CHGNet', 'MatterSim', 'eSEN', 'FairChem', 'Open Catalyst',
+    'OMat24', 'LAMMPS', 'ASE', 'teacher model', 'student model', 'active learning', 'foundation model',
+    'equivariant', 'message passing', 'on-the-fly', 'CI-NEB', 'SEIRAS', 'Fe-N-C', 'nitrate reduction',
+    'intermetallic', 'high-entropy', 'molybdenum carbide', 'MoC', 'MnO2', 'iridium', 'polymorph', 'Pourbaix',
+    'Bader charge', 'phonon', 'Hubbard U', 'Tafel slope', 'volcano plot', 'scaling relation',
+    'interfacial water', 'Faradaic efficiency', 'turnover frequency', 'CO2RR', 'Matlantis', 'AI4Mat',
+    'NeurIPS', 'knowledge distillation', 'potential energy surface', 'high-entropy intermetallic',
+    'nitrate reduction reaction', 'CO2 reduction reaction', 'nitric oxide reduction', 'electric double layer',
+  ];
+
   const TOKEN_URL = 'https://api.elevenlabs.io/v1/single-use-token/realtime_scribe';
   const STT_URL = 'wss://api.elevenlabs.io/v1/speech-to-text/realtime';
   const VAD_SILENCE_SECS = 0.8; // pause that closes a segment
@@ -88,6 +101,7 @@
     const seen = new Set();
     return load(LS.terms, DEFAULT_TERMS)
       .split(/[,\n]/)
+      .concat(BUILTIN_TERMS)
       .map((t) => t.trim())
       .filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()));
   }
@@ -1016,9 +1030,9 @@
       .map((t) => t.trim())
       .filter(Boolean);
     const long = all.filter((t) => t.length > 20);
-    $('terms-note').textContent = long.length
-      ? `20자 넘는 용어(${long.length}개)는 번역에만 쓰이고 음성 인식 힌트에서는 빠져요.`
-      : '';
+    $('terms-note').textContent =
+      (long.length ? `20자 넘는 용어(${long.length}개)는 번역에만 쓰이고 음성 인식 힌트에서는 빠져요. ` : '') +
+      `연구 용어 ${BUILTIN_TERMS.length}개는 여기 안 보여도 뒤에 자동으로 붙어요.`;
   }
 
   function updateEngineNote() {
