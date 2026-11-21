@@ -50,6 +50,16 @@
   Chromium 가짜 마이크는 noise suppression 때문에 -55 dBFS 잡음이 -75로 나오고, 파일보다 ~4초 짧게 돈다.
   실기기(갤럭시 AGC·NS)에서 조용한 화자가 잘리지 않는지는 아직 못 봤다.
 
+## 문장 이어 붙이기 (2026-11-21)
+
+- 서버 VAD는 0.8초만 쉬어도 커밋한다 → 말하다 멈추면 "…trying to become the person..." / "Others expecting you to be."처럼
+  한 문장이 두 자막으로 갈려 번역도 깨졌다(Tablo 인터뷰 실사용 기록).
+- `commitText`: 커밋이 문장 끝(. ? !)으로 안 끝나거나 `..`·`…`·`-`·`,`로 끝나면 `held`에 두고 다음 조각과 잇는다.
+  4초(`HOLD_MS`) 동안 새 말이 없거나 50단어 넘으면 그대로 확정. `held`가 있을 땐 세션 rollover를 미룬다.
+  부분 자막 안 문장 끊기(`onPartial`)도 같은 `endsSentence`를 써서 "..."에서 자르지 않는다.
+- 전문용어를 듣는 중에 바꾸면 `termsDirty` → 다음 커밋 직후 새 세션(번역은 즉시 반영).
+- `#t=` 링크로 용어를 덧붙인다. 진욱 연구 용어 링크·QR은 `private/terms_link.txt`, `terms_qr.png`(2026-11-21, 53개).
+
 ## 테스트
 
 ```bash

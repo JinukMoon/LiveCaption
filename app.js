@@ -51,6 +51,9 @@
   // Scribe may still revise the last few words of a partial.
   const STABLE_WORDS = 5;
   const SENTENCE_END = /[.?!]["'’”)\]]?$/;
+  const TRAILING_OFF = /(?:\.\.|…|[-–—,])["'’”)\]]?$/; // "the person..." is a pause, not the end of a sentence
+  const HOLD_MAX_WORDS = 50; // a held fragment this long is shown anyway
+  const HOLD_MS = 4000; // and so is one the speaker never continues
   const ABBREV = /^(?:Dr|Mr|Mrs|Ms|Prof|St|Jr|vs|etc|al|Fig|Figs|Eq|Eqs|Ref|Refs|No|approx|ca|cf|e\.g|i\.e|a\.m|p\.m|U\.S)\.$/i;
 
   // ─── storage ───
@@ -116,6 +119,9 @@
   let gate = newGate();
   let sentChunks = 0; // 100 ms chunks sent (or queued) to Scribe this run = billed time
   let idle = false; // socket closed on purpose during a long silence
+  let held = ''; // committed words that did not end a sentence; joined to what comes next
+  let heldAt = 0;
+  let termsDirty = false; // keyterms changed while listening: reconnect at the next pause
 
   let segments = []; // { en, ko, ph, t } or { divider, t }
   const nodes = new WeakMap();
@@ -183,6 +189,7 @@
     $('timer').textContent = (h ? h + ':' : '') + mm + ':' + ss + ' · 전송 ' + billed;
     $('timer').title = 'ElevenLabs에 보낸(과금되는) 음성 시간';
     idleCheck();
+    holdCheck();
     watchdog();
   }
 
@@ -359,14 +366,15 @@
     // Lectures rarely pause long enough for a VAD commit, so hand over finished sentences as soon as they are stable.
     let cut = live.done;
     for (let i = live.done; i < words.length - STABLE_WORDS; i++) {
-      if (SENTENCE_END.test(words[i]) && !ABBREV.test(words[i])) cut = i + 1;
+      if (endsSentence(words[i])) cut = i + 1;
     }
     if (cut > live.done) {
-      const finished = words.slice(live.done, cut).join(' ');
+      const finished = join(held, words.slice(live.done, cut).join(' '));
+      held = '';
       live = newLive(cut); // also orphans any provisional translation of the old remainder
       emitSegment(finished);
     }
-    live.en = words.slice(live.done).join(' ');
+    live.en = join(held, words.slice(live.done).join(' '));
     renderLive();
     maybeProvisional();
   }
@@ -396,18 +404,48 @@
     });
   }
 
+  function endsSentence(w) {
+    return SENTENCE_END.test(w) && !ABBREV.test(w) && !TRAILING_OFF.test(w);
+  }
+
+  function join(a, b) {
+    return a && b ? a + ' ' + b : a || b;
+  }
+
   // Server closed a segment: the words not already handed over as sentences become the last piece.
+  // A speaker who pauses mid-sentence ("trying to become the person...") gets a VAD commit too; that
+  // fragment is held and joined to the next one so the sentence is shown and translated whole.
   function commitText(text) {
     const words = (text || '').split(/\s+/).filter(Boolean);
-    finishLive(words.slice(live.done).join(' '));
+    const rest = words.slice(live.done).join(' ');
+    const all = join(held, rest);
+    const last = all.split(' ').pop() || '';
+    if (rest && !isKorean(all) && !endsSentence(last) && all.split(' ').length < HOLD_MAX_WORDS) {
+      const ko = live.ko;
+      held = all;
+      heldAt = Date.now();
+      live = newLive();
+      live.en = all;
+      live.ko = ko;
+      renderLive();
+      return;
+    }
+    finishLive(all);
+  }
+
+  // Called every second: a held fragment nobody continued is shown as it is.
+  function holdCheck() {
+    if (held && live.en === held && Date.now() - heldAt > HOLD_MS) flushLive();
   }
 
   function flushLive() {
     if (live.en) finishLive(live.en);
+    held = '';
   }
 
   function finishLive(rest) {
     const placeholder = live.ko;
+    held = '';
     live = newLive();
     renderLive();
     emitSegment(rest, placeholder);
@@ -585,6 +623,7 @@
       commit_strategy: 'vad',
       vad_silence_threshold_secs: String(VAD_SILENCE_SECS),
     });
+    termsDirty = false;
     for (const t of sttTerms()) p.append('keyterms', t);
 
     const sock = new WebSocket(STT_URL + '?' + p);
@@ -691,7 +730,7 @@
       case 'committed_transcript':
         commitText(d.text);
         // Just after a commit nothing is pending, so a fresh session here cuts no sentence in half.
-        if (Date.now() - sessionAt > rolloverMs) recycle(true);
+        if (!held && (Date.now() - sessionAt > rolloverMs || termsDirty)) recycle(true);
         break;
       case 'auth_error':
         fail('ElevenLabs 인증 오류: ' + d.error);
@@ -902,6 +941,7 @@
     failures = 0;
     reconnectDelay = 500;
     gate = newGate();
+    held = '';
     sentChunks = 0;
     idle = false;
     live = newLive();
@@ -1016,6 +1056,7 @@
       save(LS.el, el);
       save(LS.gm, gm);
       save(LS.model, $('gm-model').value.trim() || DEFAULT_MODEL);
+      if ($('terms').value !== load(LS.terms, DEFAULT_TERMS) && running) termsDirty = true;
       save(LS.terms, $('terms').value);
       save(LS.scale, $('font').value);
       if (gmKey() + '|' + gmModel() !== before) {
@@ -1031,13 +1072,23 @@
     document.documentElement.style.setProperty('--scale', $('font').value);
   });
   // Setup link: …/LiveCaption/#el=<ElevenLabs key>&gm=<Gemini key>. The hash never reaches the server.
+  // Setup link: #el=<key>&gm=<key> saves keys; t=<term, term, ...> adds terms after the ones already saved.
   function importKeysFromHash() {
     const h = new URLSearchParams(location.hash.slice(1));
-    if (!h.get('el') && !h.get('gm')) return;
+    if (!h.get('el') && !h.get('gm') && !h.get('t')) return;
     if (h.get('el')) save(LS.el, h.get('el').trim());
     if (h.get('gm')) save(LS.gm, h.get('gm').trim());
+    let added = 0;
+    if (h.get('t')) {
+      const have = termList();
+      const seen = new Set(have.map((t) => t.toLowerCase()));
+      const add = h.get('t').split(/[,\n]/).map((t) => t.trim()).filter((t) => t && !seen.has(t.toLowerCase()) && seen.add(t.toLowerCase()));
+      added = add.length;
+      save(LS.terms, have.concat(add).join(', '));
+    }
     history.replaceState(null, '', location.pathname + location.search);
-    notice('API 키를 저장했어요', 'info', 4000);
+    const keys = h.get('el') || h.get('gm');
+    notice((keys ? 'API 키를 저장했어요' : '') + (keys && h.get('t') ? ' · ' : '') + (h.get('t') ? `전문용어 ${added}개를 추가했어요` : ''), 'info', 4000);
   }
 
   // ─── wiring ───
@@ -1088,6 +1139,7 @@
   });
 
   importKeysFromHash();
+  window.addEventListener('hashchange', importKeysFromHash); // link opened while the app is already showing
   applyScale();
   restore();
   setMainBtn();
@@ -1097,5 +1149,6 @@
     dropSocket: () => ws && ws.close(),
     setRollover: (ms) => (rolloverMs = ms),
     stats: () => ({ sentChunks, idle, gateOpen: gate.open }),
+    feed: (m) => onMessage(m), // tests: play server messages without a socket
   };
 })();
