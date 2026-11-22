@@ -1,6 +1,6 @@
 /**
  * LiveCaption — live English speech → text → Korean.
- * - Speech to text: ElevenLabs Scribe v2 Realtime (WebSocket, single-use token fetched in the browser)
+ * - Speech to text: ElevenLabs Scribe v3 Live (WebSocket, single-use token fetched in the browser)
  * - Translation: Gemini first; Google Translate (no key) when Gemini is missing or failing
  * Keys live in localStorage only.
  */
@@ -630,7 +630,7 @@
     if (gen !== connGen || !running) return;
 
     const p = new URLSearchParams({
-      model_id: 'scribe_v2_realtime',
+      model_id: 'scribe_v3_live',  // 2026-11-22: v2 realtime -> v3 Live (same price, fewer errors)
       token,
       audio_format: 'pcm_16000',
       language_code: 'en',

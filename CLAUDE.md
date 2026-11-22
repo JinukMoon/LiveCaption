@@ -21,6 +21,9 @@
 - Gemini 키는 2026-10-24 기준 **선불 크레딧 소진(402)** → 앱은 자동으로 Google 번역(gtx, 키 없음)으로 대체.
   충전되면 저절로 Gemini로 돌아온다(10분 쿨다운 후 재시도).
 
+## 모델: Scribe v3 Live (2026-11-22, `scribe_v3_live`)
+같은 가격으로 v2 Realtime(`scribe_v2_realtime`)에서 바꿈. 70_voice_tools 세션이 같은 녹음을 WS로 흘려 비교: v2 "루세넬, 옥세일, 슬래비" → v3 "루세니움 옥살이 슬랩이". token 엔드포인트·WS 파라미터(commit_strategy=vad, keyterms 등)는 그대로 동작.
+
 ## Scribe v2 Realtime 실측 메모 (2026-10-24)
 
 - 브라우저에서 `POST /v1/single-use-token/realtime_scribe`(xi-api-key) 직접 호출 가능(CORS `*`). 토큰 15분 유효, 접속에만 씀.
