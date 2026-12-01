@@ -834,9 +834,17 @@
   // ─── microphone ───
 
   async function startAudio(ctx, my) {
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true },
-    });
+    // ?src=pc → PC에서 나는 소리 전부(Chrome 화면 공유 창에서 '시스템 오디오도 공유' 체크). 장치 설정은 안 건드린다.
+    const pcAudio = new URLSearchParams(location.search).get('src') === 'pc';
+    const stream = pcAudio
+      ? await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true, systemAudio: 'include' })
+      : await navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, echoCancellation: false, noiseSuppression: true, autoGainControl: true },
+        });
+    if (pcAudio && !stream.getAudioTracks().length) {
+      stream.getTracks().forEach((t) => t.stop());
+      throw new Error("공유 창에서 '시스템 오디오도 공유'를 켜야 합니다");
+    }
     try {
       if (my !== session) throw new Error('stale');
       await ctx.audioWorklet.addModule('worklet.js');
